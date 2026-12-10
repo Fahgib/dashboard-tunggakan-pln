@@ -2,3 +2,5 @@ node_modules
 dist
 dist-offline
 *.log
+.DS_Store
+**/.DS_Store
