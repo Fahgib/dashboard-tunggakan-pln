@@ -1,4 +1,5 @@
 import { parseWorkbook } from './excelParser.js';
+import { bacaLokal, tulisLokal } from './storage.js';
 
 // ---------------------------------------------------------------
 //  Sumber data Google Sheets
@@ -9,6 +10,19 @@ import { parseWorkbook } from './excelParser.js';
 export const KEY_GSHEET_URL = 'pln_gsheet_url';
 export const KEY_GSHEET_AUTO = 'pln_gsheet_auto';
 export const KEY_GSHEET_TERAKHIR = 'pln_gsheet_terakhir';
+export const KEY_GSHEET_DAFTAR = 'pln_gsheet_daftar'; // [{ nama, url }] — bisa beberapa sheet (mis. 2025, 2026)
+
+/** Daftar link tersimpan. Link tunggal versi lama otomatis dipindah ke daftar. */
+export function bacaDaftarLink() {
+  const daftar = bacaLokal(KEY_GSHEET_DAFTAR, null);
+  if (Array.isArray(daftar)) return daftar.filter((x) => x && typeof x.url === 'string');
+  const lama = bacaLokal(KEY_GSHEET_URL, '');
+  return lama ? [{ nama: '', url: lama }] : [];
+}
+
+export function simpanDaftarLink(daftar) {
+  tulisLokal(KEY_GSHEET_DAFTAR, daftar.map((x) => ({ nama: x.nama || '', url: x.url || '' })));
+}
 
 /** Ambil ID dari link Google Sheet (atau ID polos). */
 export function ambilIdSheet(link) {
@@ -64,11 +78,12 @@ export async function unduhGoogleSheet(id) {
 }
 
 /** Unduh + baca semua tab. Hasil sama dengan parseWorkbook (satu item per tab/bulan). */
-export async function bacaGoogleSheet(link, tahunDefault) {
+export async function bacaGoogleSheet(link, tahunDefault, nama = '', urutan = 0) {
   const id = ambilIdSheet(link);
   if (!id) throw new Error('Link Google Sheet tidak valid');
   const buf = await unduhGoogleSheet(id);
   const sheets = parseWorkbook(buf, 'Google Sheet', tahunDefault);
   if (!sheets.length) throw new Error('Tidak ada tab berisi kolom IDPEL di Google Sheet ini');
-  return sheets.map((s) => ({ ...s, fileName: `Google Sheet · ${s.sheetName}`, id: `gs-${s.sheetName}` }));
+  const label = nama ? `Google Sheet ${nama}` : 'Google Sheet';
+  return sheets.map((s) => ({ ...s, fileName: `${label} · ${s.sheetName}`, id: `gs-${urutan}-${s.sheetName}` }));
 }

@@ -8,7 +8,7 @@ import { enrichRows, bangunRiwayat, analisisPeriode } from '../utils/analytics.j
 import { FILTER_KOSONG, buatPencocok, jumlahFilter, potonganFilter } from '../utils/filter.js';
 import { bangunIndeksGardu } from '../utils/geoAlamat.js';
 import { cekKewajaranData } from '../utils/cekData.js';
-import { bacaGoogleSheet, KEY_GSHEET_URL, KEY_GSHEET_AUTO, KEY_GSHEET_TERAKHIR } from '../utils/googleSheet.js';
+import { bacaGoogleSheet, bacaDaftarLink, KEY_GSHEET_AUTO, KEY_GSHEET_TERAKHIR } from '../utils/googleSheet.js';
 
 // =====================================================================
 //  DataContext: satu sumber data untuk semua halaman.
@@ -67,29 +67,47 @@ export function DataProvider({ children }) {
   // sinkron = { jalan, pesan, galat, terakhir:{waktu, jumlah, periode[]} }
   const [sinkron, setSinkron] = useState(() => ({ jalan: false, pesan: '', galat: '', terakhir: bacaLokal(KEY_GSHEET_TERAKHIR, null) }));
 
-  /** Ambil semua tab dari Google Sheet lalu LANGSUNG simpan (bulan yang sama ditimpa). */
+  /**
+   * Ambil semua tab dari SEMUA Google Sheet di daftar (mis. sheet 2025 + sheet 2026)
+   * lalu LANGSUNG simpan. Bulan yang sama ditimpa. Bila satu link gagal, link lain tetap diproses.
+   * @param {{nama?:string, url:string}[]} daftar
+   */
   const sinkronGoogleSheet = useCallback(
-    async (link) => {
+    async (daftar) => {
+      const links = (Array.isArray(daftar) ? daftar : [{ url: daftar }]).filter((x) => x && String(x.url || '').trim());
+      if (!links.length) throw new Error('Belum ada link Google Sheet');
       setSinkron((s) => ({ ...s, jalan: true, galat: '', pesan: 'Mengambil data dari Google Sheet…' }));
       try {
-        const sheets = await bacaGoogleSheet(link, new Date().getFullYear());
-        // bila dua tab punya periode sama, yang paling kanan dipakai
         const perPeriode = new Map();
-        sheets.filter((x) => x.periode).forEach((x) => perPeriode.set(x.periode, x));
+        const perLink = [];
+        const gagal = [];
+        const dilewati = [];
+        for (let i = 0; i < links.length; i++) {
+          const { nama = '', url } = links[i];
+          const label = nama || `Link ${i + 1}`;
+          setSinkron((s) => ({ ...s, pesan: `Mengambil ${label} (${i + 1}/${links.length})…` }));
+          try {
+            const sheets = await bacaGoogleSheet(url, new Date().getFullYear(), nama, i);
+            const ada = sheets.filter((x) => x.periode);
+            // bila periode sama muncul dua kali, yang terakhir (link paling bawah / tab paling kanan) dipakai
+            ada.forEach((x) => perPeriode.set(x.periode, x));
+            sheets.filter((x) => !x.periode).forEach((x) => dilewati.push(`${label}: ${x.sheetName}`));
+            const urut = ada.map((x) => x.periode).sort();
+            perLink.push({ nama: label, jumlah: ada.length, dari: urut[0] || '', sampai: urut[urut.length - 1] || '' });
+          } catch (e) {
+            gagal.push({ nama: label, pesan: e.message });
+          }
+        }
+        if (!perPeriode.size) throw new Error(gagal.map((g) => `${g.nama}: ${g.pesan}`).join(' · ') || 'Tidak ada data');
+
         const waktu = new Date().toISOString();
         for (const x of perPeriode.values()) {
           await simpanPeriode({ periode: x.periode, fileName: x.fileName, sheetName: x.sheetName, sumber: 'gsheet', uploadedAt: waktu, rows: x.rows });
         }
-        const terakhir = {
-          waktu,
-          jumlah: perPeriode.size,
-          periode: [...perPeriode.keys()].sort(),
-          dilewati: sheets.filter((x) => !x.periode).map((x) => x.sheetName)
-        };
-        tulisLokal(KEY_GSHEET_URL, link);
+        const terakhir = { waktu, jumlah: perPeriode.size, periode: [...perPeriode.keys()].sort(), perLink, gagal, dilewati };
         tulisLokal(KEY_GSHEET_TERAKHIR, terakhir);
         await muatUlang();
-        setSinkron({ jalan: false, pesan: '', galat: '', terakhir });
+        setSinkron({ jalan: false, pesan: '', galat: gagal.length ? gagal.map((g) => `${g.nama}: ${g.pesan}`).join(' · ') : '', terakhir });
         return terakhir;
       } catch (e) {
         setSinkron((s) => ({ ...s, jalan: false, pesan: '', galat: e.message }));
@@ -103,8 +121,8 @@ export function DataProvider({ children }) {
   useEffect(() => {
     if (sudahSinkronOtomatis) return;
     sudahSinkronOtomatis = true;
-    const link = bacaLokal(KEY_GSHEET_URL, '');
-    if (link && bacaLokal(KEY_GSHEET_AUTO, false)) sinkronGoogleSheet(link).catch(() => {});
+    const daftar = bacaDaftarLink().filter((x) => x.url);
+    if (daftar.length && bacaLokal(KEY_GSHEET_AUTO, false)) sinkronGoogleSheet(daftar).catch(() => {});
   }, [sinkronGoogleSheet]);
 
   // ---------- turunan ----------

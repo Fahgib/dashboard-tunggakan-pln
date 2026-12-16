@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { UploadCloud, Trash2, FileSpreadsheet, Save, Download, Upload, AlertTriangle, MapPin, CloudDownload, RefreshCw, ExternalLink, Sheet } from 'lucide-react';
+import { UploadCloud, Trash2, FileSpreadsheet, Save, Download, Upload, AlertTriangle, MapPin, CloudDownload, RefreshCw, ExternalLink, Sheet, Plus, X } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader.jsx';
 import Card from '../../components/ui/Card.jsx';
 import Callout from '../../components/ui/Callout.jsx';
@@ -9,7 +9,7 @@ import { useData } from '../../context/DataContext.jsx';
 import { NAMA_BULAN } from '../../config/settings.js';
 import { parseWorkbook, parseLokasi, exportKeExcel } from '../../utils/excelParser.js';
 import { bacaLokal, tulisLokal } from '../../utils/storage.js';
-import { ambilIdSheet, bacaGoogleSheet, KEY_GSHEET_URL, KEY_GSHEET_AUTO } from '../../utils/googleSheet.js';
+import { ambilIdSheet, bacaGoogleSheet, bacaDaftarLink, simpanDaftarLink, KEY_GSHEET_AUTO } from '../../utils/googleSheet.js';
 import { formatAngka, formatRupiah, labelPeriode } from '../../utils/format.js';
 
 // =====================================================================
@@ -22,7 +22,11 @@ import { formatAngka, formatRupiah, labelPeriode } from '../../utils/format.js';
 export default function KelolaDataPage({ navigate }) {
   const { periodeData, tambahPeriode, hapusSatuPeriode, kosongkanData, galat, jumlahLokasi, tambahLokasi, hapusLokasi, cekData, sinkron, sinkronGoogleSheet } = useData();
   const lokasiRef = useRef(null);
-  const [gsheet, setGsheet] = useState(() => bacaLokal(KEY_GSHEET_URL, ''));
+  // beberapa Google Sheet sekaligus (mis. satu sheet per tahun) untuk perbandingan antar tahun
+  const [daftarLink, setDaftarLinkState] = useState(() => {
+    const d = bacaDaftarLink();
+    return d.length ? d : [{ nama: '', url: '' }];
+  });
   const [gsheetAuto, setGsheetAuto] = useState(() => !!bacaLokal(KEY_GSHEET_AUTO, false));
   const toast = useToast();
   const inputRef = useRef(null);
@@ -56,44 +60,64 @@ export default function KelolaDataPage({ navigate }) {
   };
 
   // ----- Google Sheet: satu spreadsheet gabungan, tiap tab = 1 bulan -----
-  const linkValid = !!ambilIdSheet(gsheet);
+  const setDaftarLink = (fn) => {
+    setDaftarLinkState((prev) => {
+      const next = typeof fn === 'function' ? fn(prev) : fn;
+      simpanDaftarLink(next.filter((x) => x.url || x.nama));
+      return next;
+    });
+  };
+  const ubahLink = (i, patch) => setDaftarLink((d) => d.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const tambahLink = () => setDaftarLink((d) => [...d, { nama: '', url: '' }]);
+  const buangLink = (i) => setDaftarLink((d) => (d.length > 1 ? d.filter((_, j) => j !== i) : [{ nama: '', url: '' }]));
 
-  // Sinkronkan: ambil semua tab lalu langsung simpan (bulan yang sama ditimpa)
-  const sinkronSekarang = async () => {
-    if (!linkValid) {
-      toast('Link Google Sheet tidak valid', 'error');
-      return;
+  const linkIsi = daftarLink.filter((x) => x.url);
+  const linkSalah = linkIsi.filter((x) => !ambilIdSheet(x.url));
+
+  const cekLink = () => {
+    if (!linkIsi.length) {
+      toast('Isi minimal satu link Google Sheet', 'error');
+      return false;
     }
+    if (linkSalah.length) {
+      toast(`Link tidak valid: ${linkSalah.map((x) => x.nama || x.url).join(', ')}`, 'error');
+      return false;
+    }
+    return true;
+  };
+
+  // Sinkronkan: ambil semua tab dari semua link lalu langsung simpan (bulan yang sama ditimpa)
+  const sinkronSekarang = async () => {
+    if (!cekLink()) return;
     try {
-      const h = await sinkronGoogleSheet(gsheet);
-      toast(`${h.jumlah} bulan diperbarui dari Google Sheet`);
+      const h = await sinkronGoogleSheet(linkIsi);
+      toast(`${h.jumlah} bulan diperbarui dari ${linkIsi.length} Google Sheet${h.gagal.length ? ` (${h.gagal.length} link gagal)` : ''}`, h.gagal.length ? 'error' : undefined);
     } catch (e) {
       toast(`Gagal memuat Google Sheet: ${e.message}`, 'error');
     }
   };
 
-  // Periksa dulu: tab dimasukkan ke antrian "Periksa sebelum disimpan"
+  // Periksa dulu: tab dari semua link dimasukkan ke antrian "Periksa sebelum disimpan"
   const muatGsheet = async () => {
-    if (!linkValid) {
-      toast('Link Google Sheet tidak valid', 'error');
-      return;
-    }
-    tulisLokal(KEY_GSHEET_URL, gsheet);
+    if (!cekLink()) return;
     setProses(true);
-    try {
-      const sheets = await bacaGoogleSheet(gsheet, tahunDefault);
-      setAntrian((a) => [...a.filter((x) => !String(x.id).startsWith('gs-')), ...sheets]);
-      toast(`${sheets.length} tab terbaca dari Google Sheet`);
-    } catch (e) {
-      toast(`Gagal memuat Google Sheet: ${e.message}`, 'error');
+    const baru = [];
+    for (let i = 0; i < linkIsi.length; i++) {
+      const { nama, url } = linkIsi[i];
+      try {
+        baru.push(...(await bacaGoogleSheet(url, tahunDefault, nama, i)));
+      } catch (e) {
+        baru.push({ fileName: `Google Sheet ${nama || `link ${i + 1}`}`, id: `gs-${i}-galat`, error: e.message });
+      }
     }
+    setAntrian((a) => [...a.filter((x) => !String(x.id).startsWith('gs-')), ...baru]);
+    toast(`${baru.filter((x) => !x.error).length} tab terbaca dari ${linkIsi.length} Google Sheet`);
     setProses(false);
   };
 
   const ubahAuto = (v) => {
     setGsheetAuto(v);
     tulisLokal(KEY_GSHEET_AUTO, v);
-    if (v && linkValid) tulisLokal(KEY_GSHEET_URL, gsheet);
   };
 
   // ----- Data lokasi pelanggan (opsional) -----
@@ -181,24 +205,50 @@ export default function KelolaDataPage({ navigate }) {
 
       <Card
         title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Sheet size={17} /> Sumber data Google Sheets</span>}
-        subtitle="Tempel link spreadsheet gabungan: satu tab per bulan, nama tab seperti Detail_Data_Tunggakan_202601. Sheet harus dibagikan &quot;Siapa saja yang memiliki link&quot; (Viewer)."
+        subtitle="Tempel link spreadsheet gabungan (satu tab per bulan, nama tab seperti Detail_Data_Tunggakan_202601). Bisa beberapa link, mis. satu sheet per tahun untuk perbandingan. Sheet harus dibagikan &quot;Siapa saja yang memiliki link&quot; (Viewer)."
       >
-        <div style={{ display: 'flex', alignItems: 'end', gap: 10, flexWrap: 'wrap' }}>
-          <label className="field" style={{ flex: 1, minWidth: 260 }}>
-            <span>Link Google Sheet</span>
-            <input className="input" value={gsheet} onChange={(e) => setGsheet(e.target.value.trim())} placeholder="https://docs.google.com/spreadsheets/d/..." />
-          </label>
-          <button className="btn btn-primary" onClick={sinkronSekarang} disabled={!gsheet || sinkron.jalan || proses} title="Ambil semua tab lalu langsung simpan">
-            <RefreshCw size={16} className={sinkron.jalan ? 'spin' : ''} /> {sinkron.jalan ? 'Menyinkronkan…' : 'Sinkronkan sekarang'}
+        <div style={{ display: 'grid', gap: 8 }}>
+          {daftarLink.map((x, i) => {
+            const salah = x.url && !ambilIdSheet(x.url);
+            return (
+              <div key={i} style={{ display: 'flex', alignItems: 'end', gap: 8, flexWrap: 'wrap' }}>
+                <label className="field" style={{ width: 150 }}>
+                  {i === 0 && <span>Nama (mis. 2025)</span>}
+                  <input className="input" value={x.nama} onChange={(e) => ubahLink(i, { nama: e.target.value })} placeholder={`Sheet ${i + 1}`} />
+                </label>
+                <label className="field" style={{ flex: 1, minWidth: 240 }}>
+                  {i === 0 && <span>Link Google Sheet</span>}
+                  <input
+                    className="input"
+                    value={x.url}
+                    onChange={(e) => ubahLink(i, { url: e.target.value.trim() })}
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                    style={salah ? { borderColor: 'var(--danger)' } : undefined}
+                  />
+                </label>
+                {x.url && !salah && (
+                  <a className="btn btn-ghost btn-icon" href={x.url} target="_blank" rel="noreferrer" title="Buka Google Sheet">
+                    <ExternalLink size={16} />
+                  </a>
+                )}
+                <button className="btn btn-ghost btn-icon" onClick={() => buangLink(i)} title="Hapus link ini" aria-label="Hapus link ini">
+                  <X size={16} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+          <button className="btn btn-ghost btn-sm" onClick={tambahLink}>
+            <Plus size={15} /> Tambah link (tahun lain)
           </button>
-          <button className="btn btn-ghost" onClick={muatGsheet} disabled={!gsheet || sinkron.jalan || proses} title="Tampilkan dulu di tabel periksa sebelum disimpan">
+          <span style={{ flex: 1 }} />
+          <button className="btn btn-primary" onClick={sinkronSekarang} disabled={!linkIsi.length || sinkron.jalan || proses} title="Ambil semua tab dari semua link lalu langsung simpan">
+            <RefreshCw size={16} className={sinkron.jalan ? 'spin' : ''} /> {sinkron.jalan ? sinkron.pesan || 'Menyinkronkan…' : 'Sinkronkan semua'}
+          </button>
+          <button className="btn btn-ghost" onClick={muatGsheet} disabled={!linkIsi.length || sinkron.jalan || proses} title="Tampilkan dulu di tabel periksa sebelum disimpan">
             <CloudDownload size={16} /> Periksa dulu
           </button>
-          {linkValid && (
-            <a className="btn btn-ghost btn-icon" href={gsheet} target="_blank" rel="noreferrer" title="Buka Google Sheet">
-              <ExternalLink size={16} />
-            </a>
-          )}
         </div>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 14, cursor: 'pointer' }}>
           <input type="checkbox" checked={gsheetAuto} onChange={(e) => ubahAuto(e.target.checked)} />
@@ -206,13 +256,15 @@ export default function KelolaDataPage({ navigate }) {
         </label>
         {sinkron.galat && (
           <div style={{ marginTop: 12 }}>
-            <Callout tone="warning">Sinkron terakhir gagal: {sinkron.galat}</Callout>
+            <Callout tone="warning">Ada link yang gagal disinkronkan: {sinkron.galat}</Callout>
           </div>
         )}
         {sinkron.terakhir && (
           <p className="muted" style={{ margin: '10px 0 0', fontSize: 13 }}>
             Terakhir disinkronkan {new Date(sinkron.terakhir.waktu).toLocaleString('id-ID')} · {sinkron.terakhir.jumlah} bulan
             {sinkron.terakhir.periode?.length > 0 && ` (${labelPeriode(sinkron.terakhir.periode[0])} – ${labelPeriode(sinkron.terakhir.periode[sinkron.terakhir.periode.length - 1])})`}
+            {sinkron.terakhir.perLink?.length > 1 &&
+              ` · ${sinkron.terakhir.perLink.map((l) => `${l.nama}: ${l.jumlah} bulan${l.dari ? ` (${labelPeriode(l.dari)} – ${labelPeriode(l.sampai)})` : ''}`).join(' · ')}`}
             {sinkron.terakhir.dilewati?.length > 0 && ` · tab tanpa bulan dilewati: ${sinkron.terakhir.dilewati.join(', ')}`}
           </p>
         )}
