@@ -8,6 +8,7 @@ import { enrichRows, bangunRiwayat, analisisPeriode } from '../utils/analytics.j
 import { FILTER_KOSONG, buatPencocok, jumlahFilter, potonganFilter } from '../utils/filter.js';
 import { bangunIndeksGardu } from '../utils/geoAlamat.js';
 import { cekKewajaranData } from '../utils/cekData.js';
+import { bacaGoogleSheet, KEY_GSHEET_URL, KEY_GSHEET_AUTO, KEY_GSHEET_TERAKHIR } from '../utils/googleSheet.js';
 
 // =====================================================================
 //  DataContext: satu sumber data untuk semua halaman.
@@ -23,6 +24,7 @@ import { cekKewajaranData } from '../utils/cekData.js';
 // =====================================================================
 
 const DataContext = createContext(null);
+let sudahSinkronOtomatis = false; // cegah sinkron dobel (React StrictMode)
 
 const KEY_SETTINGS = 'pln_tunggakan_settings';
 const KEY_STATUS = 'pln_tunggakan_status';
@@ -60,6 +62,50 @@ export function DataProvider({ children }) {
   useEffect(() => {
     muatUlang();
   }, [muatUlang]);
+
+  // ---------- sumber Google Sheets ----------
+  // sinkron = { jalan, pesan, galat, terakhir:{waktu, jumlah, periode[]} }
+  const [sinkron, setSinkron] = useState(() => ({ jalan: false, pesan: '', galat: '', terakhir: bacaLokal(KEY_GSHEET_TERAKHIR, null) }));
+
+  /** Ambil semua tab dari Google Sheet lalu LANGSUNG simpan (bulan yang sama ditimpa). */
+  const sinkronGoogleSheet = useCallback(
+    async (link) => {
+      setSinkron((s) => ({ ...s, jalan: true, galat: '', pesan: 'Mengambil data dari Google Sheet…' }));
+      try {
+        const sheets = await bacaGoogleSheet(link, new Date().getFullYear());
+        // bila dua tab punya periode sama, yang paling kanan dipakai
+        const perPeriode = new Map();
+        sheets.filter((x) => x.periode).forEach((x) => perPeriode.set(x.periode, x));
+        const waktu = new Date().toISOString();
+        for (const x of perPeriode.values()) {
+          await simpanPeriode({ periode: x.periode, fileName: x.fileName, sheetName: x.sheetName, sumber: 'gsheet', uploadedAt: waktu, rows: x.rows });
+        }
+        const terakhir = {
+          waktu,
+          jumlah: perPeriode.size,
+          periode: [...perPeriode.keys()].sort(),
+          dilewati: sheets.filter((x) => !x.periode).map((x) => x.sheetName)
+        };
+        tulisLokal(KEY_GSHEET_URL, link);
+        tulisLokal(KEY_GSHEET_TERAKHIR, terakhir);
+        await muatUlang();
+        setSinkron({ jalan: false, pesan: '', galat: '', terakhir });
+        return terakhir;
+      } catch (e) {
+        setSinkron((s) => ({ ...s, jalan: false, pesan: '', galat: e.message }));
+        throw e;
+      }
+    },
+    [muatUlang]
+  );
+
+  // sinkron otomatis sekali tiap kali dashboard dibuka (bila diaktifkan di Kelola Data)
+  useEffect(() => {
+    if (sudahSinkronOtomatis) return;
+    sudahSinkronOtomatis = true;
+    const link = bacaLokal(KEY_GSHEET_URL, '');
+    if (link && bacaLokal(KEY_GSHEET_AUTO, false)) sinkronGoogleSheet(link).catch(() => {});
+  }, [sinkronGoogleSheet]);
 
   // ---------- turunan ----------
   const settingsEfektif = useMemo(
@@ -257,6 +303,8 @@ export function DataProvider({ children }) {
     tambahPeriode,
     hapusSatuPeriode,
     kosongkanData,
+    sinkron,
+    sinkronGoogleSheet,
     jumlahLokasi: lokasiList.length,
     tambahLokasi,
     hapusLokasi,

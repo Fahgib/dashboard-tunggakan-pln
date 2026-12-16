@@ -37,7 +37,10 @@ Sama dengan file `DETAIL_DATA_TUNGGAKAN_<Bulan>.xlsx`:
 - **Periode** dibaca dari nama sheet, mis. `Detail_Data_Tunggakan_202508` = Agustus 2025.
   Kalau tidak ada, dari nama file (`... Agustus 2025.xlsx`), dan bisa dikoreksi sebelum disimpan.
 - Untuk perbandingan tahun, cukup unggah file 2025 dan 2026 sekaligus.
-- Bisa juga mengambil langsung dari **Google Sheet** (Kelola Data → tempel link; sheet harus dibagikan "siapa saja yang memiliki link").
+- Bisa juga mengambil langsung dari **Google Sheets** gabungan (satu tab per bulan, nama tab `Detail_Data_Tunggakan_YYYYMM`):
+  Kelola Data → *Sumber data Google Sheets* → tempel link → **Sinkronkan sekarang**. Centang *Sinkronkan otomatis* supaya
+  data diperbarui setiap dashboard dibuka. Sheet harus dibagikan "Siapa saja yang memiliki link" (Viewer).
+  Di Vercel, file diambil lewat fungsi `api/gsheet.js` (supaya tidak diblokir browser).
 
 ### File lokasi pelanggan (opsional, untuk peta & peringkat kecamatan)
 

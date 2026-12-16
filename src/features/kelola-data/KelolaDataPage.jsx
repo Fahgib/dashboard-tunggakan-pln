@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { UploadCloud, Trash2, FileSpreadsheet, Save, Download, Upload, AlertTriangle, MapPin, CloudDownload } from 'lucide-react';
+import { UploadCloud, Trash2, FileSpreadsheet, Save, Download, Upload, AlertTriangle, MapPin, CloudDownload, RefreshCw, ExternalLink, Sheet } from 'lucide-react';
 import PageHeader from '../../components/ui/PageHeader.jsx';
 import Card from '../../components/ui/Card.jsx';
 import Callout from '../../components/ui/Callout.jsx';
@@ -9,6 +9,7 @@ import { useData } from '../../context/DataContext.jsx';
 import { NAMA_BULAN } from '../../config/settings.js';
 import { parseWorkbook, parseLokasi, exportKeExcel } from '../../utils/excelParser.js';
 import { bacaLokal, tulisLokal } from '../../utils/storage.js';
+import { ambilIdSheet, bacaGoogleSheet, KEY_GSHEET_URL, KEY_GSHEET_AUTO } from '../../utils/googleSheet.js';
 import { formatAngka, formatRupiah, labelPeriode } from '../../utils/format.js';
 
 // =====================================================================
@@ -19,9 +20,10 @@ import { formatAngka, formatRupiah, labelPeriode } from '../../utils/format.js';
 // =====================================================================
 
 export default function KelolaDataPage({ navigate }) {
-  const { periodeData, tambahPeriode, hapusSatuPeriode, kosongkanData, galat, jumlahLokasi, tambahLokasi, hapusLokasi, cekData } = useData();
+  const { periodeData, tambahPeriode, hapusSatuPeriode, kosongkanData, galat, jumlahLokasi, tambahLokasi, hapusLokasi, cekData, sinkron, sinkronGoogleSheet } = useData();
   const lokasiRef = useRef(null);
-  const [gsheet, setGsheet] = useState(() => bacaLokal('pln_gsheet_url', ''));
+  const [gsheet, setGsheet] = useState(() => bacaLokal(KEY_GSHEET_URL, ''));
+  const [gsheetAuto, setGsheetAuto] = useState(() => !!bacaLokal(KEY_GSHEET_AUTO, false));
   const toast = useToast();
   const inputRef = useRef(null);
   const backupRef = useRef(null);
@@ -53,27 +55,45 @@ export default function KelolaDataPage({ navigate }) {
     setProses(false);
   };
 
-  // ----- Google Sheet (fitur dari aplikasi lama) -----
-  const muatGsheet = async () => {
-    const m = gsheet.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-    if (!m) {
+  // ----- Google Sheet: satu spreadsheet gabungan, tiap tab = 1 bulan -----
+  const linkValid = !!ambilIdSheet(gsheet);
+
+  // Sinkronkan: ambil semua tab lalu langsung simpan (bulan yang sama ditimpa)
+  const sinkronSekarang = async () => {
+    if (!linkValid) {
       toast('Link Google Sheet tidak valid', 'error');
       return;
     }
-    tulisLokal('pln_gsheet_url', gsheet);
+    try {
+      const h = await sinkronGoogleSheet(gsheet);
+      toast(`${h.jumlah} bulan diperbarui dari Google Sheet`);
+    } catch (e) {
+      toast(`Gagal memuat Google Sheet: ${e.message}`, 'error');
+    }
+  };
+
+  // Periksa dulu: tab dimasukkan ke antrian "Periksa sebelum disimpan"
+  const muatGsheet = async () => {
+    if (!linkValid) {
+      toast('Link Google Sheet tidak valid', 'error');
+      return;
+    }
+    tulisLokal(KEY_GSHEET_URL, gsheet);
     setProses(true);
     try {
-      const res = await fetch(`https://docs.google.com/spreadsheets/d/${m[1]}/export?format=xlsx`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = await res.arrayBuffer();
-      const sheets = parseWorkbook(buf, 'Google Sheet', tahunDefault);
-      if (!sheets.length) throw new Error('kolom IDPEL tidak ditemukan');
-      setAntrian((a) => [...a, ...sheets.map((s) => ({ ...s, fileName: `Google Sheet · ${s.sheetName}`, id: `gs-${s.sheetName}` }))]);
-      toast(`${sheets.length} sheet terbaca dari Google Sheet`);
+      const sheets = await bacaGoogleSheet(gsheet, tahunDefault);
+      setAntrian((a) => [...a.filter((x) => !String(x.id).startsWith('gs-')), ...sheets]);
+      toast(`${sheets.length} tab terbaca dari Google Sheet`);
     } catch (e) {
-      toast(`Gagal memuat Google Sheet (${e.message}). Pastikan dibagikan "Siapa saja yang memiliki link".`, 'error');
+      toast(`Gagal memuat Google Sheet: ${e.message}`, 'error');
     }
     setProses(false);
+  };
+
+  const ubahAuto = (v) => {
+    setGsheetAuto(v);
+    tulisLokal(KEY_GSHEET_AUTO, v);
+    if (v && linkValid) tulisLokal(KEY_GSHEET_URL, gsheet);
   };
 
   // ----- Data lokasi pelanggan (opsional) -----
@@ -159,6 +179,45 @@ export default function KelolaDataPage({ navigate }) {
 
       {galat && <Callout tone="warning">{galat}</Callout>}
 
+      <Card
+        title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><Sheet size={17} /> Sumber data Google Sheets</span>}
+        subtitle="Tempel link spreadsheet gabungan: satu tab per bulan, nama tab seperti Detail_Data_Tunggakan_202601. Sheet harus dibagikan &quot;Siapa saja yang memiliki link&quot; (Viewer)."
+      >
+        <div style={{ display: 'flex', alignItems: 'end', gap: 10, flexWrap: 'wrap' }}>
+          <label className="field" style={{ flex: 1, minWidth: 260 }}>
+            <span>Link Google Sheet</span>
+            <input className="input" value={gsheet} onChange={(e) => setGsheet(e.target.value.trim())} placeholder="https://docs.google.com/spreadsheets/d/..." />
+          </label>
+          <button className="btn btn-primary" onClick={sinkronSekarang} disabled={!gsheet || sinkron.jalan || proses} title="Ambil semua tab lalu langsung simpan">
+            <RefreshCw size={16} className={sinkron.jalan ? 'spin' : ''} /> {sinkron.jalan ? 'Menyinkronkan…' : 'Sinkronkan sekarang'}
+          </button>
+          <button className="btn btn-ghost" onClick={muatGsheet} disabled={!gsheet || sinkron.jalan || proses} title="Tampilkan dulu di tabel periksa sebelum disimpan">
+            <CloudDownload size={16} /> Periksa dulu
+          </button>
+          {linkValid && (
+            <a className="btn btn-ghost btn-icon" href={gsheet} target="_blank" rel="noreferrer" title="Buka Google Sheet">
+              <ExternalLink size={16} />
+            </a>
+          )}
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, fontSize: 14, cursor: 'pointer' }}>
+          <input type="checkbox" checked={gsheetAuto} onChange={(e) => ubahAuto(e.target.checked)} />
+          Sinkronkan otomatis setiap kali dashboard dibuka
+        </label>
+        {sinkron.galat && (
+          <div style={{ marginTop: 12 }}>
+            <Callout tone="warning">Sinkron terakhir gagal: {sinkron.galat}</Callout>
+          </div>
+        )}
+        {sinkron.terakhir && (
+          <p className="muted" style={{ margin: '10px 0 0', fontSize: 13 }}>
+            Terakhir disinkronkan {new Date(sinkron.terakhir.waktu).toLocaleString('id-ID')} · {sinkron.terakhir.jumlah} bulan
+            {sinkron.terakhir.periode?.length > 0 && ` (${labelPeriode(sinkron.terakhir.periode[0])} – ${labelPeriode(sinkron.terakhir.periode[sinkron.terakhir.periode.length - 1])})`}
+            {sinkron.terakhir.dilewati?.length > 0 && ` · tab tanpa bulan dilewati: ${sinkron.terakhir.dilewati.join(', ')}`}
+          </p>
+        )}
+      </Card>
+
       <Card title="Unggah file" subtitle="Format sama dengan file dari aplikasi (judul kolom: UNITAP, IDPEL, NAMA, ALAMAT, RBM, GARDU, TARIF, DAYA, LEMBAR, RPTAG, RPBK, …)">
         <div
           className={`dropzone ${drag ? 'drag' : ''}`}
@@ -201,15 +260,6 @@ export default function KelolaDataPage({ navigate }) {
             <span>Tahun bila tidak terbaca dari file</span>
             <input className="input" type="number" value={tahunDefault} onChange={(e) => setTahunDefault(+e.target.value)} style={{ width: 100 }} />
           </label>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'end', gap: 10, marginTop: 14, flexWrap: 'wrap', borderTop: '1px solid var(--border)', paddingTop: 14 }}>
-          <label className="field" style={{ flex: 1, minWidth: 260 }}>
-            <span>Atau muat dari link Google Sheet (format kolom sama)</span>
-            <input className="input" value={gsheet} onChange={(e) => setGsheet(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/..." />
-          </label>
-          <button className="btn btn-ghost" onClick={muatGsheet} disabled={!gsheet || proses}>
-            <CloudDownload size={16} /> Muat Google Sheet
-          </button>
         </div>
       </Card>
 
